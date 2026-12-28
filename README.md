@@ -16,9 +16,9 @@ Serve this directory with a static website host, or keep all of the files togeth
 - Reply threads, light and dark themes, and saved projects
 - Local project storage and portable JSON backups
 
-GIF exports loop silently at 10 frames per second, with a maximum length of 15 seconds. Supported browsers can record a full-post MP4 and/or WebM at up to 30 frames per second for up to five minutes. The format menu only offers containers that the browser reports supporting. Video exports attempt to include audio from uploaded videos when the browser supports audio capture. Keep the tab visible while recording. PNG exports use a still frame for moving attachments. No uploaded media or soundtrack is sent to a service.
+One download button automatically chooses PNG for static posts, GIF for animated image attachments, and MP4 for video attachments (WebM when MP4 recording is not supported). A video takes priority when both video and animated images appear in the post. GIFs preserve the source animation timing and loop silently for up to 15 seconds. Videos export for up to five minutes, with source audio when supported. Keep the tab visible while recording. Actual file signatures are inspected to handle mislabeled GIFs. No uploaded media or soundtrack is sent to a service.
 
-Animated GIF export uses a local GIF decoder and adaptive-palette encoder. Very large GIF dimensions, lengthy exports, multiple videos, and large backups can require significant time and device memory. Browser-supported video decoding and recording formats vary by operating system and browser.
+Animated GIF export uses a browser or local GIF decoder and adaptive-palette encoder. Animated WebP and APNG require browser animation-decoder support. Very large GIF dimensions, lengthy exports, multiple videos, and large backups can require significant time and device memory. Browser-supported video decoding and recording formats vary by operating system and browser.
 
 Saved projects are stored on the current browser/device unless you export a backup. For very large projects, local saving is recommended because JSON backup size can exceed browser memory limits.
 

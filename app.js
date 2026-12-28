@@ -54,6 +54,38 @@
     if(file.type==='image/gif'||ext==='gif')return 'gif';
     return 'image';
   }
+  async function inspectAttachment(file){
+    const bytes=new Uint8Array(await file.slice(0,65536).arrayBuffer()),ascii=(offset,count)=>String.fromCharCode(...bytes.subarray(offset,offset+count));
+    if(ascii(0,6)==='GIF87a'||ascii(0,6)==='GIF89a')return {kind:'gif',type:'image/gif'};
+    if(bytes.length>=21&&ascii(0,4)==='RIFF'&&ascii(8,4)==='WEBP'){
+      const animated=ascii(12,4)==='VP8X'&&Boolean(bytes[20]&2);
+      return {kind:animated?'gif':'image',type:'image/webp'};
+    }
+    if(bytes[0]===137&&ascii(1,3)==='PNG'&&bytes[4]===13&&bytes[5]===10&&bytes[6]===26&&bytes[7]===10){
+      // APNG has an acTL animation control chunk before the first image data.
+      // Skip large ancillary chunks by position instead of loading all bytes.
+      let offset=8;
+      for(let i=0;i<128&&offset+8<=file.size;i++){
+        const header=offset+8<=bytes.length?bytes.subarray(offset,offset+8):new Uint8Array(await file.slice(offset,offset+8).arrayBuffer());
+        if(header.length!==8)break;
+        const size=new DataView(header.buffer,header.byteOffset,8).getUint32(0),name=String.fromCharCode(...header.subarray(4));
+        if(name==='acTL')return {kind:'gif',type:'image/png'};
+        if(name==='IDAT'||name==='IEND'||offset+12+size>file.size)break;
+        offset+=12+size;
+      }
+      return {kind:'image',type:'image/png'};
+    }
+    if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return {kind:'image',type:'image/jpeg'};
+    if(bytes[0]===0x1a&&bytes[1]===0x45&&bytes[2]===0xdf&&bytes[3]===0xa3)return {kind:'video',type:'video/webm'};
+    if(ascii(4,4)==='ftyp'){
+      const brand=ascii(8,4);
+      if(brand==='avif'||brand==='avis')return {kind:brand==='avis'?'gif':'image',type:'image/avif'};
+      if(/^(heic|heix|mif1|msf1|hevc|hevx)$/.test(brand))return {kind:'image',type:'image/heic'};
+      return {kind:'video',type:brand==='qt  '?'video/quicktime':'video/mp4'};
+    }
+    const kind=attachmentKind(file),ext=(file.name||'').split('.').pop().toLowerCase();
+    return {kind,type:kind==='gif'?'image/gif':kind==='video'?(file.type.startsWith('video/')?file.type:videoTypes[ext]||'video/mp4'):file.type};
+  }
   function mediaReady(video,timeout=25000){
     if(video.readyState>=2&&video.videoWidth)return Promise.resolve(video);
     return new Promise((resolve,reject)=>{
@@ -68,10 +100,9 @@
   function disposeVideo(video){if(!video)return;video.pause();video.removeAttribute('src');video.load()}
   async function loadMediaFile(file){
     if(file.size>maxFileSize)throw new Error('Each attachment must be 200 MB or smaller.');
-    const kind=attachmentKind(file);
-    if(kind!=='video'){const image=await loadImageFile(file);image.kind=kind;return image}
-    const ext=file.name.split('.').pop().toLowerCase();
-    if(!file.type.startsWith('video/')&&videoTypes[ext])file=new File([file],file.name,{type:videoTypes[ext]});
+    const {kind,type}=await inspectAttachment(file);
+    if(type&&file.type!==type)file=new File([file],file.name,{type,lastModified:file.lastModified});
+    if(kind!=='video'){const image=await loadImageFile(file);image.kind=kind;image.sourceType=type||image.file.type;return image}
     const url=URL.createObjectURL(file),video=makeVideo(url);video.muted=true;
     try{
       await mediaReady(video);
@@ -140,7 +171,7 @@
     if(!list.length||mediaBusy[which])return;
     const version=photoVersions[which];let error=null,added=0;
     const status=$(which+'MediaStatus');
-    mediaBusy[which]=true;$(which+'MediaInput').disabled=true;
+    mediaBusy[which]=true;$(which+'MediaInput').disabled=true;updateAnimationTools();
     $(which==='outer'?'addOuterPhotos':'addInnerPhotos').classList.add('is-disabled');
     status.classList.remove('error');status.textContent='Loading media… Larger files may take a moment.';
     try{
@@ -158,7 +189,7 @@
         status.classList.toggle('error',!!error);if(error)notice(error);
         else if(added)notice(added+' attachment'+(added>1?'s':'')+' added to '+(which==='outer'?'your':'the original')+' post.');
       }
-    }finally{mediaBusy[which]=false;$(which+'MediaInput').disabled=photos[which].length>=4;$(which==='outer'?'addOuterPhotos':'addInnerPhotos').classList.toggle('is-disabled',photos[which].length>=4)}
+    }finally{mediaBusy[which]=false;$(which+'MediaInput').disabled=photos[which].length>=4;$(which==='outer'?'addOuterPhotos':'addInnerPhotos').classList.toggle('is-disabled',photos[which].length>=4);updateAnimationTools()}
   }
   function registerPhotoInputs(which){
     const cap=which==='outer'?'Outer':'Inner';
@@ -387,12 +418,12 @@
   // Export icons use the exact SVG path definitions already used by the live preview.
   // Image crop helpers used by the live-preview capture.
   function drawCover(ctx,img,x,y,w,h){
-    const sw=img.naturalWidth||img.videoWidth||img.width,sh=img.naturalHeight||img.videoHeight||img.height;
+    const sw=img.naturalWidth||img.videoWidth||img.displayWidth||img.width,sh=img.naturalHeight||img.videoHeight||img.displayHeight||img.height;
     if(!sw||!sh)return;const scale=Math.max(w/sw,h/sh),cropW=w/scale,cropH=h/scale;
     ctx.drawImage(img,(sw-cropW)/2,(sh-cropH)/2,cropW,cropH,x,y,w,h);
   }
   function drawContain(ctx,img,x,y,w,h){
-    const sw=img.naturalWidth||img.videoWidth||img.width,sh=img.naturalHeight||img.videoHeight||img.height;
+    const sw=img.naturalWidth||img.videoWidth||img.displayWidth||img.width,sh=img.naturalHeight||img.videoHeight||img.displayHeight||img.height;
     if(!sw||!sh)return;
     const scale=Math.min(w/sw,h/sh);
     const displayW=sw*scale,displayH=sh*scale;
@@ -430,7 +461,7 @@
   }
   // Capture the actual preview only once. Moving attachments are composited on
   // top of that snapshot using the same media grid geometry as the live editor.
-  let exportController=null;
+  let exportController=null,exportLocked=false,lastExportFormat=null;
   const availableFormats=()=>{
     const formats=[{id:'gif',label:'Animated GIF',mime:'image/gif',ext:'gif',max:15}];
     if(typeof MediaRecorder==='undefined'||typeof HTMLCanvasElement.prototype.captureStream!=='function')return formats;
@@ -442,25 +473,23 @@
     return formats;
   };
   function visibleAnimated(){return [...photos.outer,...(isQuote?photos.inner:[])].filter(item=>item.kind==='gif'||item.kind==='video')}
-  function selectedFormat(){return availableFormats().find(f=>f.id===$('animationFormat').value)||availableFormats()[0]}
-  function formatHelp(){
-    const f=selectedFormat();
-    $('animationDuration').max=f.max;
-    $('animationHelp').textContent=f.id==='gif'?'GIF loops without sound. Automatic length is one GIF cycle or the longest clip, up to 15 seconds.':'Video uses the full post and includes video audio when supported. Automatic length is the longest clip or one GIF cycle, up to 5 minutes. Keep this tab open during recording.';
-    if(availableFormats().length===1)$('animationHelp').textContent+=' Video recording is not supported in this browser.';
-    $('animationDownload').textContent='Download '+(f.id==='gif'?'GIF':f.id.toUpperCase());
+  function selectedFormat(){
+    const moving=visibleAnimated(),formats=availableFormats();
+    if(moving.some(m=>m.kind==='video'))return formats.find(f=>f.id==='mp4')||formats.find(f=>f.id==='webm')||{id:'unavailable',label:'Video export unavailable'};
+    if(moving.some(m=>m.kind==='gif'))return formats[0];
+    return {id:'png',label:'PNG image',mime:'image/png',ext:'png'};
   }
   function updateAnimationTools(){
-    if(!$('animationTools'))return;
-    const show=visibleAnimated().length>0;
-    $('animationTools').classList.toggle('hide',!show);
-    if(!show)return;
-    const select=$('animationFormat'),old=select.value,formats=availableFormats();
-    if([...select.options].map(x=>x.value).join(',')!==formats.map(x=>x.id).join(',')){
-      select.replaceChildren(...formats.map(f=>{const o=document.createElement('option');o.value=f.id;o.textContent=f.label;return o}));
-      select.value=formats.some(f=>f.id===old)?old:(visibleAnimated().some(x=>x.kind==='video')?(formats.find(f=>f.id==='mp4')||formats.find(f=>f.id==='webm')||formats[0]).id:'gif');
-    }
-    formatHelp();
+    if(!$('downloadBtn'))return;
+    const f=selectedFormat(),loading=mediaBusy.outer||mediaBusy.inner,button=$('downloadBtn');
+    if(lastExportFormat!==null&&lastExportFormat!==f.id&&!exportLocked)$('animationStatus').textContent='';
+    lastExportFormat=f.id;button.dataset.format=f.id;
+    button.disabled=exportLocked||loading||f.id==='unavailable';
+    $('downloadLabel').textContent=exportLocked?'Exporting…':loading?'Loading media…':f.id==='unavailable'?'Video export unavailable':'Download '+f.id.toUpperCase();
+    $('animationHelp').textContent=f.id==='png'?'Photo and text posts download as PNG.':
+      f.id==='gif'?'Detected animated media. The full post downloads as a looping GIF (up to 15 seconds).':
+      f.id==='unavailable'?'This browser cannot record video. Open the project in a browser with MP4 or WebM recording support.':
+      'Detected video. The full post downloads as '+f.id.toUpperCase()+' with source audio when supported (up to 5 minutes). Keep this tab open while recording.';
   }
   function abortCheck(signal){if(signal?.aborted)throw new DOMException('Export cancelled','AbortError')}
   function animationStatus(text,progress){
@@ -468,8 +497,7 @@
     if(progress!==undefined)$('animationProgress').value=Math.max(0,Math.min(1,progress));
   }
   function lockExport(locked,animated=false){
-    $('downloadBtn').disabled=locked;$('resetBtn').disabled=locked;$('animationDownload').disabled=locked;
-    $('animationFormat').disabled=locked;$('animationDuration').disabled=locked;
+    exportLocked=locked;$('resetBtn').disabled=locked;updateAnimationTools();
     document.querySelector('#workspace .editor').inert=locked;
     $('modebuttons').inert=locked;document.querySelector('aside').inert=locked;
     $('animationCancel').classList.toggle('hide',!locked||!animated);
@@ -562,15 +590,44 @@
       video.currentTime=target;
     });
   }
-  async function prepareMoving(snapshot,signal){
+  async function nativeAnimation(m,bytes,gif,signal,maxSeconds){
+    const type=m.photo.sourceType||m.photo.file.type;
+    if(typeof ImageDecoder==='undefined'||!await ImageDecoder.isTypeSupported(type))throw new Error('This browser cannot decode this animation. Try a GIF file or a newer browser.');
+    const decoder=new ImageDecoder({data:bytes,type,preferAnimation:true});let current=null,last=-1;
+    try{
+      await decoder.tracks.ready;abortCheck(signal);
+      const count=decoder.tracks.selectedTrack?.frameCount||0;
+      if(!count)throw new Error('No animation frames could be decoded.');
+      let frameStarts=[],duration=0;
+      if(gif&&gif.frames.length===count){frameStarts=gif.frames.map(f=>f.start);duration=gif.duration}
+      else{
+        for(let i=0;i<count&&duration<maxSeconds*1000;i++){
+          abortCheck(signal);const {image}=await decoder.decode({frameIndex:i});
+          frameStarts.push(duration);duration+=Math.max(20,Math.round((image.duration||100000)/1000));image.close();
+        }
+      }
+      const entry={...m,frameStarts,seconds:duration/1000,async prepareFrame(ms){
+        abortCheck(signal);const time=ms%duration;let lo=0,hi=frameStarts.length-1;
+        while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(frameStarts[mid]<=time)lo=mid;else hi=mid-1}
+        if(lo!==last){const {image}=await decoder.decode({frameIndex:lo});current?.close();current=image;last=lo}
+      },getFrame(){return current},dispose(){current?.close();decoder.close()}};
+      await entry.prepareFrame(0);return entry;
+    }catch(err){current?.close();decoder.close();throw err}
+  }
+  async function prepareMoving(snapshot,signal,maxSeconds){
     const attachments=[];
     try{
       for(const m of snapshot.media){
         abortCheck(signal);
         if(m.photo.kind==='gif'){
-          const gif=ThreadStudioGIF.parseGIF(await m.photo.file.arrayBuffer());abortCheck(signal);
+          const bytes=await m.photo.file.arrayBuffer();abortCheck(signal);let gif=null;
+          if((m.photo.sourceType||m.photo.file.type)==='image/gif'){
+            try{gif=ThreadStudioGIF.parseGIF(bytes)}catch(err){console.warn('Using browser animation decoder',err)}
+          }
+          try{attachments.push(await nativeAnimation(m,bytes,gif,signal,maxSeconds));continue}
+          catch(err){abortCheck(signal);if(!gif)throw err}
           const player=new ThreadStudioGIF.GIFPlayer(gif),canvas=document.createElement('canvas');canvas.width=gif.width;canvas.height=gif.height;const g=canvas.getContext('2d'),buffer=g.createImageData(gif.width,gif.height);let last=-1;
-          attachments.push({...m,seconds:gif.duration/1000,getFrame(ms){const pixels=player.seek(ms);if(player.index!==last){buffer.data.set(pixels);g.putImageData(buffer,0,0);last=player.index;}return canvas},dispose(){canvas.width=canvas.height=1}});
+          attachments.push({...m,seconds:gif.duration/1000,frameStarts:gif.frames.map(f=>f.start),getFrame(ms){const pixels=player.seek(ms);if(player.index!==last){buffer.data.set(pixels);g.putImageData(buffer,0,0);last=player.index;}return canvas},dispose(){canvas.width=canvas.height=1}});
         }else{
           const video=makeVideo(m.photo.url);video.muted=true;
           const entry={...m,video,seconds:m.photo.duration,getFrame(){return video.readyState>=2?video:null},dispose(){disposeVideo(video)}};
@@ -595,13 +652,29 @@
     }catch(err){console.error(err);notice('Could not export this image: '+(err.message||'Unknown rendering error'))}
     finally{resume();lockExport(false)}
   }
+  function makeGifSchedule(attachments,seconds){
+    const total=Math.max(20,Math.round(seconds*100)*10),boundaries=new Set([0,total]);
+    for(const a of attachments){
+      const period=Math.max(20,a.seconds*1000),starts=a.frameStarts||[0];
+      for(let cycle=0;cycle<total;cycle+=period){
+        for(const start of starts){
+          const t=Math.round((cycle+start)/10)*10;
+          if(t>0&&t<total)boundaries.add(t);
+        }
+      }
+    }
+    const sorted=[...boundaries].sort((a,b)=>a-b),frames=[0];
+    for(const t of sorted.slice(1,-1))if(t-frames.at(-1)>=20&&total-t>=20)frames.push(t);
+    frames.push(total);
+    return frames.slice(0,-1).map((ms,i)=>({ms,delay:frames[i+1]-ms}));
+  }
   async function encodeGIF(composition,attachments,seconds,signal){
-    const {canvas,ctx,draw}=composition,encoder=new ThreadStudioGIF.GIFEncoder(canvas.width,canvas.height),count=Math.max(1,Math.ceil(seconds*10));
-    for(let i=0;i<count;i++){
-      abortCheck(signal);const ms=i*100;
-      await Promise.all(attachments.filter(a=>a.video).map(a=>seekVideo(a.video,ms/1000,signal)));
-      draw(attachments,ms);encoder.addFrame(ctx.getImageData(0,0,canvas.width,canvas.height).data,Math.min(100,seconds*1000-ms));
-      animationStatus('Encoding GIF frame '+(i+1)+' of '+count,(i+1)/count);
+    const {canvas,ctx,draw}=composition,encoder=new ThreadStudioGIF.GIFEncoder(canvas.width,canvas.height),schedule=makeGifSchedule(attachments,seconds);
+    for(let i=0;i<schedule.length;i++){
+      abortCheck(signal);const {ms,delay}=schedule[i];
+      await Promise.all(attachments.map(a=>a.prepareFrame?.(ms)));
+      draw(attachments,ms);encoder.addFrame(ctx.getImageData(0,0,canvas.width,canvas.height).data,delay);
+      animationStatus('Encoding GIF frame '+(i+1)+' of '+schedule.length,(i+1)/schedule.length);
       await new Promise(resolve=>setTimeout(resolve,0));
     }
     abortCheck(signal);return encoder.finish();
@@ -620,12 +693,17 @@
         }catch(err){connections.forEach(n=>{try{n.disconnect()}catch{}});videoSources.forEach(m=>m.video.muted=true);console.warn('Audio recording unavailable',err)}
       }
       if(videoSources.length&&!audioAvailable)animationStatus('Recording video without sound: audio capture is unavailable in this browser.',0);
-      draw(attachments,0);abortCheck(signal);
-      recorder=new MediaRecorder(stream,{mimeType:format.mime,videoBitsPerSecond:5000000,audioBitsPerSecond:128000});
+      await Promise.all(attachments.map(a=>a.prepareFrame?.(0)));draw(attachments,0);abortCheck(signal);
+      const options={mimeType:format.mime,videoBitsPerSecond:5000000,audioBitsPerSecond:128000};
+      try{recorder=new MediaRecorder(stream,options)}catch(err){
+        const fallback=availableFormats().find(f=>f.id==='webm');
+        if(format.id!=='mp4'||!fallback)throw err;
+        options.mimeType=fallback.mime;recorder=new MediaRecorder(stream,options);
+      }
       const chunks=[],outcome=new Promise((resolve,reject)=>{
         recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
         recorder.onerror=e=>reject(e.error||new Error('Video encoder failed'));
-        recorder.onstop=()=>{if(!chunks.length)reject(new Error('Video encoder returned no data'));else resolve(new Blob(chunks,{type:recorder.mimeType||format.mime}))};
+        recorder.onstop=()=>{if(!chunks.length)reject(new Error('Video encoder returned no data'));else resolve(new Blob(chunks,{type:recorder.mimeType||options.mimeType}))};
       });
       // Attach a rejection handler immediately, even while frames are being rendered.
       outcome.catch(()=>{});
@@ -633,12 +711,12 @@
       await Promise.all(videoSources.map(item=>item.video.play()));
       const start=performance.now();
       await new Promise((resolve,reject)=>{
-        function frame(now){
+        async function frame(now){
           if(signal.aborted){reject(new DOMException('Export cancelled','AbortError'));return}
           if(document.visibilityState==='hidden'){reject(new Error('Keep this tab visible while recording video.'));return}
           if(recorder.state==='inactive'){reject(new Error('Video recorder stopped unexpectedly'));return}
           const elapsed=Math.min(seconds,(now-start)/1000);
-          try{draw(attachments,elapsed*1000);animationStatus('Recording '+elapsed.toFixed(1)+' / '+seconds.toFixed(1)+' seconds'+(videoSources.length&&!audioAvailable?' (silent)':''),elapsed/seconds)}
+          try{await Promise.all(attachments.map(a=>a.prepareFrame?.(elapsed*1000)));abortCheck(signal);draw(attachments,elapsed*1000);animationStatus('Recording '+elapsed.toFixed(1)+' / '+seconds.toFixed(1)+' seconds'+(videoSources.length&&!audioAvailable?' (silent)':''),elapsed/seconds)}
           catch(err){reject(err);return}
           if(elapsed>=seconds)resolve();else requestAnimationFrame(frame);
         }
@@ -650,9 +728,10 @@
       dispose();
     }
   }
-  async function exportAnimation(){
-    if(exportController||$('animationDownload').disabled||!visibleAnimated().length)return;if(mediaBusy.outer||mediaBusy.inner){animationStatus('Wait for your media to finish loading.');return}
-    const format=selectedFormat(),controller=new AbortController(),{signal}=controller;exportController=controller;
+  async function exportAnimation(format){
+    if(exportController||exportLocked||$('downloadBtn').disabled||!visibleAnimated().length)return;
+    if(mediaBusy.outer||mediaBusy.inner){animationStatus('Wait for your media to finish loading.');return}
+    const controller=new AbortController(),{signal}=controller;exportController=controller;
     const resume=pausePreviewVideos();lockExport(true,true);animationStatus('Preparing the full post…',0);
     let attachments=[],audioContext=null;
     try{
@@ -663,11 +742,10 @@
       }
       const snapshot=await capturePost(true,signal);
       if(!snapshot.media.length)throw new Error('Add an animated GIF or video first.');
-      attachments=await prepareMoving(snapshot,signal);abortCheck(signal);
-      const longest=Math.max(...attachments.map(a=>a.seconds)),entry=$('animationDuration').value.trim();
-      if(entry&&(!Number.isFinite(Number(entry))||Number(entry)<.1||Number(entry)>format.max))throw new Error('Enter a duration between 0.1 and '+format.max+' seconds.');
-      const seconds=entry?Number(entry):Math.max(.1,Math.min(longest,format.max)),composition=animatedCanvas(snapshot,format);
-      animationStatus('Exporting '+seconds.toFixed(1)+' seconds'+(!entry&&longest>format.max?' (format length limit)':''),0);
+      attachments=await prepareMoving(snapshot,signal,format.max);abortCheck(signal);
+      const longest=Math.max(...attachments.map(a=>a.seconds));
+      const seconds=Math.max(format.id==='gif'?.02:.1,Math.min(longest,format.max)),composition=animatedCanvas(snapshot,format);
+      animationStatus('Exporting '+seconds.toFixed(1)+' seconds'+(longest>format.max?' (format length limit)':''),0);
       let blob,audioAvailable=true;
       if(format.id==='gif')blob=await encodeGIF(composition,attachments,seconds,signal);
       else{const result=await recordVideo(composition,attachments,seconds,format,signal,audioContext);blob=result.blob;audioAvailable=result.audioAvailable||!attachments.some(m=>m.video)}
@@ -676,13 +754,15 @@
       const ext=format.id==='gif'?'gif':blob.type.toLowerCase().startsWith('video/mp4')?'mp4':blob.type.toLowerCase().startsWith('video/webm')?'webm':null;
       if(!ext)throw new Error('The browser returned an unsupported video container.');
       downloadBlob(blob,'threadstudio-'+mode+'-'+Date.now()+'.'+ext);
-      animationStatus(ext.toUpperCase()+' downloaded • '+composition.canvas.width+' × '+composition.canvas.height+' • '+seconds.toFixed(1)+'s'+(!audioAvailable?' • silent (browser audio unavailable)':'')+(!entry&&longest>format.max?' • length limited to '+format.max+'s':''),1);
+      animationStatus(ext.toUpperCase()+' downloaded • '+composition.canvas.width+' × '+composition.canvas.height+' • '+seconds.toFixed(1)+'s'+(!audioAvailable?' • silent (browser audio unavailable)':'')+(longest>format.max?' • length limited to '+format.max+'s':''),1);
     }catch(err){if(err.name==='AbortError')animationStatus('Export cancelled.',0);else{console.error(err);animationStatus('Could not export: '+(err.message||'Unknown error'),0)}}
     finally{attachments.forEach(m=>m.dispose());if(audioContext)audioContext.close().catch(()=>{});resume();exportController=null;lockExport(false)}
   }
-  $('downloadBtn').onclick=exportPNG;
-  $('animationDownload').onclick=exportAnimation;
-  $('animationFormat').addEventListener('change',formatHelp);
+  $('downloadBtn').onclick=()=>{
+    const format=selectedFormat();
+    if(format.id==='png')return exportPNG();
+    if(format.id!=='unavailable')return exportAnimation(format);
+  };
   $('animationCancel').onclick=()=>exportController?.abort();
   // Start on quote posts to showcase the requested feature.
   setMode(true);render();genRender();drawReplyEditors();
