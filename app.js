@@ -485,10 +485,9 @@
     const capture=$('socialOuter'),bg=getComputedStyle(capture).backgroundColor;
     if(document.fonts)await document.fonts.ready;
     abortCheck(signal);
-    const origin=capture.getBoundingClientRect();
     const nodes=Array.from(capture.querySelectorAll('.media-grid .media-item > img,.media-grid .media-item > video')).filter(el=>el.getBoundingClientRect().width>0);
     await Promise.all(nodes.map(el=>el.tagName==='VIDEO'?mediaReady(el):el.decode()));
-    abortCheck(signal);
+    abortCheck(signal);const origin=capture.getBoundingClientRect();
     // html2canvas cannot reliably reproduce video elements or object-fit.
     // Replace media with rasterized frames in the clone, leaving the live view untouched.
     const media=nodes.map(el=>{
